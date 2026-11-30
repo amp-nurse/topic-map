@@ -30,8 +30,11 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir \
          sentence-transformers bertopic hdbscan umap-learn scikit-learn
 
-# R packages (rocker images install pre-built binaries, so this is quick)
-RUN install2.r --error --skipinstalled \
+# R packages: current versions (bertopicr was published in 2026, after this
+# R version's frozen package snapshot), as pre-built binaries from Posit
+RUN . /etc/os-release \
+    && install2.r --error --skipinstalled \
+         -r "https://packagemanager.posit.co/cran/__linux__/${VERSION_CODENAME}/latest" \
       shiny bslib DT dplyr tibble stringr stringi readr plotly htmlwidgets \
       rmarkdown scales jsonlite stopwords reticulate bertopicr tidyr ggplot2 \
       cld3 countrycode readxl zip
