@@ -1,0 +1,13 @@
+{
+  "name": "Literature Topic Map",
+  "image": "ghcr.io/amp-nurse/topic-map:latest",
+  "hostRequirements": { "cpus": 4, "memory": "16gb" },
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": { "label": "Topic map app", "onAutoForward": "openBrowser" }
+  },
+  "postAttachCommand": "sh .devcontainer/start-app.sh",
+  "customizations": {
+    "codespaces": { "openFiles": ["README.md"] }
+  }
+}
