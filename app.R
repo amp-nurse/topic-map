@@ -1461,8 +1461,76 @@ read_delimited_file <- function(path, lines) {
   df
 }
 
+SUPPORTED_EXT <- c("csv", "tsv", "txt", "ris", "nbib", "xlsx", "xls")
+
+# Replaces .zip and .gz files by the files inside them.
+expand_compressed <- function(paths, names) {
+  out_p <- character()
+  out_n <- character()
+  for (i in seq_along(paths)) {
+    ext <- tolower(tools::file_ext(names[i]))
+    if (ext == "zip") {
+      dir <- tempfile("unzipped_")
+      dir.create(dir)
+      inner <- utils::unzip(paths[i], exdir = dir)
+      inner <- inner[!grepl("__MACOSX|/\\.", inner) &
+                       tolower(tools::file_ext(inner)) %in% SUPPORTED_EXT]
+      if (length(inner) == 0L) {
+        out_p <- c(out_p, NA_character_)
+        out_n <- c(out_n, names[i])
+      } else {
+        out_p <- c(out_p, inner)
+        out_n <- c(out_n, basename(inner))
+      }
+    } else if (ext == "gz") {
+      inner_name <- sub("\\.gz$", "", names[i], ignore.case = TRUE)
+      dest_dir <- tempfile("gunzip_")
+      dir.create(dest_dir)
+      dest <- file.path(dest_dir, inner_name)
+      in_con <- gzfile(paths[i], "rb")
+      out_con <- file(dest, "wb")
+      repeat {
+        chunk <- readBin(in_con, "raw", 1e7)
+        if (length(chunk) == 0L) break
+        writeBin(chunk, out_con)
+      }
+      close(in_con)
+      close(out_con)
+      out_p <- c(out_p, dest)
+      out_n <- c(out_n, inner_name)
+    } else {
+      out_p <- c(out_p, paths[i])
+      out_n <- c(out_n, names[i])
+    }
+  }
+  list(paths = out_p, names = out_n)
+}
+
+# In GitHub Codespaces, files dragged into the editor's file list can be used
+# directly: there is no upload size limit that way.
+WORKSPACE_DIR <- local({
+  d <- Sys.getenv("TOPIC_MAP_FILES_DIR", Sys.getenv("CODESPACE_VSCODE_FOLDER", ""))
+  if (!nzchar(d) && dir.exists("/workspaces")) {
+    cand <- list.dirs("/workspaces", recursive = FALSE)
+    cand <- cand[!grepl("/\\.", cand)]
+    if (length(cand) > 0L) d <- cand[1L]
+  }
+  if (nzchar(d) && dir.exists(d)) normalizePath(d) else ""
+})
+
+list_workspace_files <- function() {
+  if (!nzchar(WORKSPACE_DIR)) return(character())
+  f <- list.files(WORKSPACE_DIR, recursive = TRUE, full.names = TRUE)
+  f <- f[!grepl("/\\.(git|devcontainer|github)/", f)]
+  f <- f[tolower(tools::file_ext(f)) %in% c(SUPPORTED_EXT, "zip", "gz")]
+  stats::setNames(f, substring(f, nchar(WORKSPACE_DIR) + 2L))
+}
+
 # `name` is the original file name (Shiny stores uploads under a temporary name).
 read_any_file <- function(path, name = path) {
+  if (is.na(path)) {
+    stop("No CSV, RIS or text file was found inside this zip file.")
+  }
   ext <- tolower(tools::file_ext(name))
 
   if (ext %in% c("xlsx", "xls")) {
@@ -4221,11 +4289,12 @@ ui <- bslib::page_sidebar(
     fileInput(
       "file", NULL,
       multiple = TRUE,
-      accept = c(".csv", ".tsv", ".txt", ".ris", ".nbib", ".xlsx", ".xls", "text/csv"),
+      accept = c(".csv", ".tsv", ".txt", ".ris", ".nbib", ".xlsx", ".xls", ".zip", ".gz", "text/csv"),
       buttonLabel = "Browse...",
       placeholder = "Choose one or more files",
       width = "100%"
     ),
+    uiOutput("workspace_ui"),
     uiOutput("files_ui"),
 
     # ---- Step 2: settings ------------------------------------------------------------
@@ -4576,9 +4645,49 @@ server <- function(input, output, session) {
   
   # ---- Data: one or more files, merged into one table ---------------------------
 
+  output$workspace_ui <- renderUI({
+    if (!nzchar(WORKSPACE_DIR)) return(NULL)
+    input$refresh_ws
+    files <- list_workspace_files()
+    keep <- intersect(isolate(input$ws_files), unname(files))
+    tags$details(
+      class = "mb-2",
+      open = if (length(files) > 0L) NA else NULL,
+      tags$summary(class = "small fw-semibold", "Large files: use files from your codespace"),
+      hint(
+        "If a file is too large to upload above, go to the code-editor tab, drag the file into the ",
+        "file list on the left (EXPLORER), come back here, click 'Refresh the list' and pick it below. ",
+        "There is no size limit this way."
+      ),
+      selectizeInput(
+        "ws_files", NULL,
+        choices = files, selected = keep, multiple = TRUE, width = "100%",
+        options = list(placeholder = if (length(files)) "Pick one or more files" else "No files found yet")
+      ),
+      actionLink("refresh_ws", "Refresh the list")
+    )
+  })
+  
+  has_files <- function() !is.null(input$file) || length(input$ws_files) > 0L
+  
+  selected_files <- reactive({
+    paths <- character()
+    names <- character()
+    if (!is.null(input$file)) {
+      paths <- c(paths, input$file$datapath)
+      names <- c(names, input$file$name)
+    }
+    if (length(input$ws_files) > 0L) {
+      paths <- c(paths, input$ws_files)
+      names <- c(names, basename(input$ws_files))
+    }
+    req(length(paths) > 0L)
+    ex <- expand_compressed(paths, names)
+    data.frame(name = ex$names, datapath = ex$paths, stringsAsFactors = FALSE)
+  })
+  
   file_list <- reactive({
-    req(input$file)
-    f <- input$file
+    f <- selected_files()
 
     withProgress(message = "Reading the files", value = 0, {
       lapply(seq_len(nrow(f)), function(i) {
@@ -4611,11 +4720,12 @@ server <- function(input, output, session) {
   )
 
   output$files_ui <- renderUI({
-    if (is.null(input$file)) {
+    if (!has_files()) {
       return(hint(
         "Export your search results and upload them here: Scopus, PubMed, Web of Science, OpenAlex, Embase, ",
         "LILACS, Dimensions, Lens, or a RIS file from Zotero, EndNote or Mendeley. ",
         "To use several databases, select all the files together in the file window (hold Ctrl or Cmd). ",
+        "Zipped files (.zip, .gz) are fine and upload faster. ",
         "Each paper needs a title; an abstract gives much better topics."
       ))
     }
@@ -4900,7 +5010,7 @@ server <- function(input, output, session) {
   # ---- Run ----------------------------------------------------------------------------------------
   
   observeEvent(input$run, {
-    if (is.null(input$file)) {
+    if (!has_files()) {
       showNotification("Upload at least one file first.", type = "warning")
       return()
     }
