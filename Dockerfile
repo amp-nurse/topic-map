@@ -1,0 +1,53 @@
+# Literature Topic Map: the R/Shiny app with the real BERTopic library (Python),
+# packaged so it runs the same everywhere: GitHub Codespaces, the Digital
+# Research Alliance cloud, Google Cloud Run, or any computer with Docker.
+#
+# GitHub builds this automatically (see .github/workflows/build-image.yml).
+# To build it yourself:  docker build -t topic-map .
+#                        docker run -p 8080:8080 topic-map   -> http://localhost:8080
+
+FROM rocker/r-ver:4.4.2
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    CHW_TOPIC_VENV=/opt/venv \
+    HF_HOME=/opt/hf \
+    PORT=8080
+
+# System libraries: Python, a compiler (hdbscan), pandoc (map download),
+# protobuf (cld3 language detection), git and curl (needed by Codespaces)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-venv python3-dev build-essential pandoc \
+      libcurl4-openssl-dev libssl-dev libxml2-dev zlib1g-dev \
+      libprotobuf-dev protobuf-compiler git curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python: BERTopic and friends (CPU-only PyTorch keeps the image much smaller)
+RUN python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/venv/bin/pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+    && /opt/venv/bin/pip install --no-cache-dir \
+         sentence-transformers bertopic hdbscan umap-learn scikit-learn
+
+# R packages (rocker images install pre-built binaries, so this is quick)
+RUN install2.r --error --skipinstalled \
+      shiny bslib DT dplyr tibble stringr stringi readr plotly htmlwidgets \
+      rmarkdown scales jsonlite stopwords reticulate bertopicr tidyr ggplot2 \
+      cld3 countrycode readxl zip
+
+# Download the default language model now, so users do not wait for it.
+RUN /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" \
+    && chmod -R a+rwX /opt/hf
+
+# Check that R can see Python and every module the app needs
+RUN Rscript -e 'reticulate::use_virtualenv("/opt/venv", required = TRUE); \
+    for (m in c("sentence_transformers", "bertopic", "hdbscan", "umap", "sklearn")) \
+      if (!reticulate::py_module_available(m)) stop("Missing Python module: ", m); \
+    library(bertopicr); cat("R and Python are ready\n")'
+
+WORKDIR /app
+COPY app.R /app/app.R
+
+EXPOSE 8080
+CMD ["R", "--quiet", "-e", "shiny::runApp('/app', host = '0.0.0.0', port = as.integer(Sys.getenv('PORT', '8080')), launch.browser = FALSE)"]
