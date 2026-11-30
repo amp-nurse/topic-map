@@ -20,7 +20,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-venv python3-dev build-essential pandoc \
       libcurl4-openssl-dev libssl-dev libxml2-dev zlib1g-dev \
-      libprotobuf-dev protobuf-compiler git curl ca-certificates \
+            libprotobuf-dev protobuf-compiler git curl ca-certificates \
+      libuv1-dev libicu-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Python: BERTopic and friends (CPU-only PyTorch keeps the image much smaller)
@@ -43,11 +44,13 @@ RUN . /etc/os-release \
 RUN /opt/venv/bin/python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2')" \
     && chmod -R a+rwX /opt/hf
 
-# Check that R can see Python and every module the app needs
-RUN Rscript -e 'reticulate::use_virtualenv("/opt/venv", required = TRUE); \
+# Check that every R package loads and R can see every Python module
+RUN Rscript -e 'pkgs <- c("shiny", "bslib", "DT", "dplyr", "tibble", "stringr", "stringi", "readr", "plotly", "htmlwidgets", "rmarkdown", "scales", "jsonlite", "stopwords", "reticulate", "bertopicr", "tidyr", "ggplot2", "cld3", "countrycode", "readxl", "zip", "fs", "sass"); \
+    for (p in pkgs) suppressPackageStartupMessages(library(p, character.only = TRUE)); \
+    reticulate::use_virtualenv("/opt/venv", required = TRUE); \
     for (m in c("sentence_transformers", "bertopic", "hdbscan", "umap", "sklearn")) \
       if (!reticulate::py_module_available(m)) stop("Missing Python module: ", m); \
-    library(bertopicr); cat("R and Python are ready\n")'
+    cat("All R packages and Python modules load\n")'
 
 WORKDIR /app
 COPY app.R /app/app.R
